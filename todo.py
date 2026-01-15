@@ -35,6 +35,24 @@ def parse_date(date_str):
 def build_times():
     return [f"{h:02d}:{m:02d}" for h in range(24) for m in (0, 30)]
 
+def is_focus_on_combobox():
+    widget = root.focus_get()
+    return isinstance(widget, ttk.Combobox)
+
+def handle_enter(event):
+    widget = root.focus_get()
+
+    # If focus is on a Combobox, open it instead of submitting
+    if isinstance(widget, ttk.Combobox):
+        widget.event_generate("<Down>")
+        return "break"
+
+    # If focus is on Entry (task text), add task
+    if widget == entry:
+        add_todo()
+        return "break"
+
+
 # ---------- UI Logic ----------
 list_index_map = []
 
@@ -70,12 +88,22 @@ def add_todo(event=None):
         return
 
     try:
-        date_obj = parse_date(date_var.get())
+        day = int(day_var.get())
+        month = int(month_var.get())
+        year = int(year_var.get())
+
         hour, minute = map(int, time_var.get().split(":"))
-        due = datetime.datetime.combine(date_obj, datetime.time(hour, minute))
+        due = datetime.datetime(year, month, day, hour, minute)
+        now = datetime.datetime.now()
+        if due < now:
+            messagebox.showerror("Invalid time", "You cannot create a task in the past.")
+            return
+
+
     except Exception:
-        messagebox.showerror("Invalid date", "Use YYYY-MM-DD format.")
+        messagebox.showerror("Invalid date", "Invalid date selection.")
         return
+
 
     todos.append({
         "id": int(time.time() * 1000),
@@ -215,7 +243,14 @@ cleanup = ttk.Combobox(
     state="readonly"
 )
 cleanup.pack(side=tk.LEFT, expand=True, fill=tk.X)
-cleanup.bind("<Return>", bulk_cleanup)
+
+def open_cleanup_dropdown(e):
+    cleanup.event_generate("<Down>")
+    return "break"
+
+cleanup.bind("<Return>", open_cleanup_dropdown)
+cleanup.bind("<<ComboboxSelected>>", lambda e: bulk_cleanup())
+
 
 # List
 listbox = tk.Listbox(root, height=15)
@@ -231,28 +266,81 @@ opts = tk.Frame(root)
 opts.pack(fill=tk.X, padx=5, pady=4)
 
 priority_var = tk.StringVar(value="MED")
-ttk.Combobox(opts, textvariable=priority_var,
-             values=["HIGH", "MED", "LOW"],
-             state="readonly").pack(side=tk.LEFT, expand=True, fill=tk.X)
+priority_cb = ttk.Combobox(
+    opts,
+    textvariable=priority_var,
+    values=["HIGH", "MED", "LOW"],
+    state="readonly"
+)
+priority_cb.pack(side=tk.LEFT, expand=True, fill=tk.X)
+priority_cb.bind("<Return>", lambda e: priority_cb.event_generate("<Down>"))
+
 
 duration_var = tk.StringVar(value="1h")
-ttk.Combobox(opts, textvariable=duration_var,
-             values=["0.5h", "1h", "1.5h", "2h"],
-             state="readonly").pack(side=tk.LEFT, expand=True, fill=tk.X)
+duration_cb = ttk.Combobox(
+    opts,
+    textvariable=duration_var,
+    values=["0.5h", "1h", "1.5h", "2h"],
+    state="readonly"
+)
+duration_cb.pack(side=tk.LEFT, expand=True, fill=tk.X)
+duration_cb.bind("<Return>", lambda e: duration_cb.event_generate("<Down>"))
 
-date_var = tk.StringVar(value=datetime.date.today().isoformat())
-tk.Entry(opts, textvariable=date_var).pack(side=tk.LEFT, expand=True, fill=tk.X)
+
+today = datetime.date.today()
+
+day_var = tk.StringVar(value=f"{today.day:02d}")
+month_var = tk.StringVar(value=f"{today.month:02d}")
+year_var = tk.StringVar(value=str(today.year))
+
+day_cb = ttk.Combobox(
+    opts,
+    textvariable=day_var,
+    values=[f"{d:02d}" for d in range(1, 32)],
+    state="readonly",
+    width=4
+)
+day_cb.pack(side=tk.LEFT)
+day_cb.bind("<Return>", lambda e: day_cb.event_generate("<Down>"))
+
+month_cb = ttk.Combobox(
+    opts,
+    textvariable=month_var,
+    values=[f"{m:02d}" for m in range(1, 13)],
+    state="readonly",
+    width=4
+)
+month_cb.pack(side=tk.LEFT)
+month_cb.bind("<Return>", lambda e: month_cb.event_generate("<Down>"))
+
+year_cb = ttk.Combobox(
+    opts,
+    textvariable=year_var,
+    values=[str(today.year + i) for i in range(3)],
+    state="readonly",
+    width=6
+)
+year_cb.pack(side=tk.LEFT)
+year_cb.bind("<Return>", lambda e: year_cb.event_generate("<Down>"))
+
+
 
 time_var = tk.StringVar(value="09:00")
-ttk.Combobox(root, textvariable=time_var,
-             values=build_times(),
-             state="readonly").pack(fill=tk.X, padx=5)
+time_cb = ttk.Combobox(
+    root,
+    textvariable=time_var,
+    values=build_times(),
+    state="readonly"
+)
+time_cb.pack(fill=tk.X, padx=5)
+time_cb.bind("<Return>", lambda e: time_cb.event_generate("<Down>"))
+
 
 tk.Button(root, text="Add Task", command=add_todo)\
     .pack(fill=tk.X, padx=5, pady=5)
 
 # Keyboard
-root.bind("<Return>", add_todo)
+root.bind("<Return>", handle_enter)
 root.bind("<Control-Up>", lambda e: bump_priority(-1))
 root.bind("<Control-Down>", lambda e: bump_priority(1))
 root.bind("<Control-l>", focus_list)
