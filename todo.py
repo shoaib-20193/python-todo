@@ -1,61 +1,89 @@
 import tkinter as tk
-from tkinter import messagebox
-import time, json, os
+from tkinter import ttk, messagebox
+import time, json, os, datetime
 
 FILE = "todos.txt"
 
 PRIORITY_MAP = {1: "HIGH", 2: "MED", 3: "LOW"}
 PRIORITY_REV = {"HIGH": 1, "MED": 2, "LOW": 3}
 
-SECONDS = {
-    "1 day": 86400,
-    "2 days": 2 * 86400,
-    "3 days": 3 * 86400,
-    "1 week": 7 * 86400,
-    "1 month": 30 * 86400
+CLEANUP_OPTIONS = {
+    "Older than 1 day": 86400,
+    "Older than 2 days": 2 * 86400,
+    "Older than 3 days": 3 * 86400,
+    "Older than 1 week": 7 * 86400,
+    "Older than 1 month": 30 * 86400,
+    "Delete ALL": None
 }
 
 # ---------- Data ----------
 def load_todos():
-    todos = []
-    if os.path.exists(FILE):
-        with open(FILE, "r") as f:
-            for line in f:
-                todos.append(json.loads(line))
-    return todos
+    if not os.path.exists(FILE):
+        return []
+    with open(FILE, "r") as f:
+        return [json.loads(l) for l in f]
 
 def save_todos(todos):
     with open(FILE, "w") as f:
         for t in todos:
             f.write(json.dumps(t) + "\n")
 
+# ---------- Helpers ----------
+def parse_date(date_str):
+    return datetime.datetime.strptime(date_str, "%Y-%m-%d")
+
+def build_times():
+    return [f"{h:02d}:{m:02d}" for h in range(24) for m in (0, 30)]
+
 # ---------- UI Logic ----------
+list_index_map = []
+
 def refresh():
     listbox.delete(0, tk.END)
-    todos.sort(key=lambda t: t["priority"])
+    list_index_map.clear()
+
+    grouped = {}
     for t in todos:
-        age_days = int((time.time() - t["created"]) / 86400)
-        display = (
-            f'[{PRIORITY_MAP[t["priority"]]}] '
-            f'{t["text"]} '
-            f'({t["duration"]}) '
-            f'@ {t["planned"]} '
-            f'[{age_days}d]'
+        day = datetime.date.fromtimestamp(t["due_ts"])
+        grouped.setdefault(day, []).append(t)
+
+    for day in sorted(grouped):
+        header = f"=== {day} ({day.strftime('%A')}) ==="
+        listbox.insert(tk.END, header)
+        listbox.itemconfig(tk.END, foreground="gray")
+        list_index_map.append(None)  # header placeholder
+
+        day_tasks = sorted(
+            grouped[day],
+            key=lambda x: (x["due_ts"], x["priority"])
         )
-        listbox.insert(tk.END, display)
+
+        for t in day_tasks:
+            due = datetime.datetime.fromtimestamp(t["due_ts"])
+            line = f"[{PRIORITY_MAP[t['priority']]:4}] {due:%H:%M}  {t['text']:<30} ({t['duration']})"
+            listbox.insert(tk.END, line)
+            list_index_map.append(t)
 
 def add_todo(event=None):
     text = entry.get().strip()
     if not text:
         return
 
+    try:
+        date_obj = parse_date(date_var.get())
+        hour, minute = map(int, time_var.get().split(":"))
+        due = datetime.datetime.combine(date_obj, datetime.time(hour, minute))
+    except Exception:
+        messagebox.showerror("Invalid date", "Use YYYY-MM-DD format.")
+        return
+
     todos.append({
         "id": int(time.time() * 1000),
         "text": text,
-        "planned": time_var.get(),
         "priority": PRIORITY_REV[priority_var.get()],
         "duration": duration_var.get(),
-        "created": time.time()
+        "created": time.time(),
+        "due_ts": due.timestamp()
     })
 
     save_todos(todos)
@@ -67,8 +95,40 @@ def bump_priority(delta):
     sel = listbox.curselection()
     if not sel:
         return
-    t = todos[sel[0]]
-    t["priority"] = max(1, min(3, t["priority"] + delta))
+
+    idx = sel[0]
+    task = list_index_map[idx]
+    if task is None:
+        return
+
+    task["priority"] = max(1, min(3, task["priority"] + delta))
+    save_todos(todos)
+    refresh()
+
+def bulk_cleanup(event=None):
+    option = cleanup_var.get()
+    if option not in CLEANUP_OPTIONS:
+        return
+
+    if option == "Delete ALL":
+        targets = todos[:]
+    else:
+        cutoff = time.time() - CLEANUP_OPTIONS[option]
+        targets = [t for t in todos if t["created"] < cutoff]
+
+    if not targets:
+        messagebox.showinfo("Nothing to delete", "No matching tasks.")
+        return
+
+    if not messagebox.askyesno(
+        "Confirm deletion",
+        f"This will permanently delete {len(targets)} tasks.\nProceed?"
+    ):
+        return
+
+    for t in targets:
+        todos.remove(t)
+
     save_todos(todos)
     refresh()
 
@@ -83,38 +143,11 @@ def focus_entry(event=None):
 def clear_entry(event=None):
     entry.delete(0, tk.END)
 
-# ---------- Bulk Cleanup ----------
-def bulk_delete(option):
-    if option == "Delete ALL":
-        targets = todos[:]
-    else:
-        threshold = SECONDS[option]
-        now = time.time()
-        targets = [t for t in todos if now - t["created"] > threshold]
-
-    if not targets:
-        messagebox.showinfo("Nothing to delete", "No tasks match this condition.")
-        return
-
-    confirm = messagebox.askyesno(
-        "Confirm deletion",
-        f"This will permanently delete {len(targets)} tasks.\n\nProceed?"
-    )
-
-    if not confirm:
-        return
-
-    for t in targets:
-        todos.remove(t)
-
-    save_todos(todos)
-    refresh()
-
 # ---------- Help ----------
 def show_help(event=None):
     help_win = tk.Toplevel(root)
     help_win.title("Help / Key Bindings")
-    help_win.geometry("400x380")
+    help_win.geometry("420x420")
     help_win.resizable(False, False)
     help_win.transient(root)
     help_win.grab_set()
@@ -144,13 +177,14 @@ Ctrl+Up         Increase priority
 Ctrl+Down       Decrease priority
 
 CLEANUP
-Use Cleanup menu to delete tasks by age
+Select option → Press Enter
 All deletions require confirmation
 
-DESIGN NOTES
-• No automatic deletion
-• You control data lifespan
-• Bulk actions only (safer)
+DESIGN
+• Keyboard-first
+• No auto deletion
+• Safe bulk cleanup
+• Date + time aware
 """
 
     text.insert("1.0", help_text.strip())
@@ -163,58 +197,61 @@ todos = load_todos()
 
 root = tk.Tk()
 root.title("Daily Todo")
-root.geometry("440x520")
+root.geometry("540x580")
 root.resizable(False, False)
 
 # Top bar
-top_bar = tk.Frame(root)
-top_bar.pack(fill=tk.X, padx=5, pady=5)
+top = tk.Frame(root)
+top.pack(fill=tk.X, padx=5, pady=5)
 
-tk.Button(top_bar, text="Help (F1)", command=show_help)\
+tk.Button(top, text="Help (F1)", command=show_help)\
     .pack(side=tk.LEFT, expand=True, fill=tk.X)
 
 cleanup_var = tk.StringVar(value="Cleanup")
-cleanup_menu = tk.OptionMenu(
-    top_bar,
-    cleanup_var,
-    "1 day",
-    "2 days",
-    "3 days",
-    "1 week",
-    "1 month",
-    "Delete ALL",
-    command=bulk_delete
+cleanup = ttk.Combobox(
+    top,
+    textvariable=cleanup_var,
+    values=list(CLEANUP_OPTIONS.keys()),
+    state="readonly"
 )
-cleanup_menu.pack(side=tk.LEFT, expand=True, fill=tk.X)
+cleanup.pack(side=tk.LEFT, expand=True, fill=tk.X)
+cleanup.bind("<Return>", bulk_cleanup)
 
-listbox = tk.Listbox(root)
+# List
+listbox = tk.Listbox(root, height=15)
 listbox.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
 
+# Entry
 entry = tk.Entry(root)
 entry.pack(fill=tk.X, padx=5)
 entry.focus_set()
 
-options_frame = tk.Frame(root)
-options_frame.pack(fill=tk.X, padx=5, pady=4)
+# Options
+opts = tk.Frame(root)
+opts.pack(fill=tk.X, padx=5, pady=4)
 
 priority_var = tk.StringVar(value="MED")
-tk.OptionMenu(options_frame, priority_var, "HIGH", "MED", "LOW")\
-    .pack(side=tk.LEFT, expand=True, fill=tk.X)
+ttk.Combobox(opts, textvariable=priority_var,
+             values=["HIGH", "MED", "LOW"],
+             state="readonly").pack(side=tk.LEFT, expand=True, fill=tk.X)
 
 duration_var = tk.StringVar(value="1h")
-tk.OptionMenu(options_frame, duration_var, "0.5h", "1h", "1.5h", "2h")\
-    .pack(side=tk.LEFT, expand=True, fill=tk.X)
+ttk.Combobox(opts, textvariable=duration_var,
+             values=["0.5h", "1h", "1.5h", "2h"],
+             state="readonly").pack(side=tk.LEFT, expand=True, fill=tk.X)
 
-def build_times():
-    return [f"{h:02d}:{m:02d}" for h in range(24) for m in (0, 30)]
+date_var = tk.StringVar(value=datetime.date.today().isoformat())
+tk.Entry(opts, textvariable=date_var).pack(side=tk.LEFT, expand=True, fill=tk.X)
 
 time_var = tk.StringVar(value="09:00")
-tk.OptionMenu(root, time_var, *build_times()).pack(fill=tk.X, padx=5)
+ttk.Combobox(root, textvariable=time_var,
+             values=build_times(),
+             state="readonly").pack(fill=tk.X, padx=5)
 
 tk.Button(root, text="Add Task", command=add_todo)\
     .pack(fill=tk.X, padx=5, pady=5)
 
-# ---------- Keyboard ----------
+# Keyboard
 root.bind("<Return>", add_todo)
 root.bind("<Control-Up>", lambda e: bump_priority(-1))
 root.bind("<Control-Down>", lambda e: bump_priority(1))
